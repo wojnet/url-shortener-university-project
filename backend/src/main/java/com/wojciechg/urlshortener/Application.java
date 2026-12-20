@@ -1,7 +1,6 @@
 package com.wojciechg.urlshortener;
 
 import java.net.URI;
-import java.util.Objects;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -20,15 +19,11 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 @RestController
 public class Application {
     private final JdbcTemplate jdbcTemplate;
+    private final ShortenedUrlRepository urls;
 
-    public Application(JdbcTemplate jdbcTemplate) {
+    public Application(JdbcTemplate jdbcTemplate, ShortenedUrlRepository urls) {
         this.jdbcTemplate = jdbcTemplate;
-        jdbcTemplate.execute("""
-                CREATE TABLE IF NOT EXISTS shortened_urls (
-                    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                    url TEXT NOT NULL
-                )
-                """);
+        this.urls = urls;
     }
 
     public static void main(String[] args) {
@@ -65,15 +60,9 @@ public class Application {
         jdbcTemplate.query(
                 "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
                 result -> null, originalUrl);
-        Long id = jdbcTemplate.query(
-                "SELECT id FROM shortened_urls WHERE url = ? ORDER BY id LIMIT 1",
-                result -> result.next() ? result.getLong("id") : null, originalUrl);
-        if (id == null) {
-            id = jdbcTemplate.queryForObject(
-                    "INSERT INTO shortened_urls (url) VALUES (?) RETURNING id",
-                    Long.class, originalUrl);
-        }
-        String code = Long.toString(Objects.requireNonNull(id, "Database did not return an ID"), 36);
+        ShortenedUrl saved = urls.findFirstByUrlOrderByIdAsc(originalUrl)
+                .orElseGet(() -> urls.save(new ShortenedUrl(originalUrl)));
+        String code = Long.toString(saved.getId(), 36);
         String shortUrl = ServletUriComponentsBuilder.fromCurrentContextPath()
                 .path("/r/{code}")
                 .buildAndExpand(code)
@@ -92,12 +81,9 @@ public class Application {
         if (id <= 0 || !Long.toString(id, 36).equals(code)) {
             return ResponseEntity.notFound().build();
         }
-        String url = jdbcTemplate.query(
-                "SELECT url FROM shortened_urls WHERE id = ?",
-                result -> result.next() ? result.getString("url") : null, id);
-        if (url == null) {
-            return ResponseEntity.notFound().build();
-        }
-        return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(url)).build();
+        return urls.findById(id)
+                .map(saved -> ResponseEntity.status(HttpStatus.FOUND)
+                        .location(URI.create(saved.getUrl())).<Void>build())
+                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 }
